@@ -14,7 +14,25 @@ Adhering to these standards ensures:
 
 ---
 
-## 2. VS Code Standardization
+## 2. Environment Onboarding & Repository Initialization
+New team members should initialize their local Git identity, clone this tooling repository, and create their initial personal/working repository using `PowerShell_Repo_Initialize.ps1`.
+
+### Automated Setup (`PowerShell_Repo_Initialize.ps1`)
+Running `PowerShell_Repo_Initialize.ps1` performs the following setup steps:
+1. **Global Git Configuration:** Prompts for your global `user.name` and `user.email`. If an existing global Git configuration differs, it backs up the original file to `original_GIT_config` before updating.
+2. **Tooling Repository Clone:** Clones `IT_Infra_Engineer_DevTools` into your chosen parent directory (or validates the existing clone if already present).
+3. **New Local Repository Creation:** Initializes a new local repository (defaulting to `<username>_firstrepo`) with `main` explicitly configured as the initial default branch (`git init -b main`).
+4. **VS Code Workspace Generation:** Creates or extends a `.code-workspace` file containing both `IT_Infra_Engineer_DevTools` and your newly initialized repository, then automatically opens the workspace in VS Code.
+
+### Publishing the New Repository to GitHub from VS Code
+Because `PowerShell_Repo_Initialize.ps1` initializes the new repository locally without a remote origin, complete the following steps in VS Code to publish it to GitHub:
+1. **Create an Initial File:** GitHub requires at least one file and commit before publishing. In the VS Code **Explorer** (`Ctrl+Shift+E`), create a `README.md` inside your new repository folder.
+2. **Stage and Commit:** Open **Source Control** (`Ctrl+Shift+G`), locate the section for your new repository, stage the file (`+`), enter an initial commit message (e.g., `docs: initial commit`), and click **Commit**.
+3. **Publish Branch:** Click **Publish Branch** under your new repository's Source Control section, authenticate with GitHub if prompted, and choose whether to publish as a **private** or **public** repository. VS Code will create the remote repository on GitHub, configure `origin`, and push your `main` branch.
+
+---
+
+## 3. VS Code Standardization
 To prevent environment drift ("it works on my machine") and formatting noise in Git diffs, all repositories must include standardized workspace configurations.
 
 ### Required Workspace Files
@@ -33,7 +51,7 @@ Every repository root must contain a `.vscode/` directory with the following com
 
 ---
 
-## 3. Code Repositories & Branching Strategy
+## 4. Code Repositories & Branching Strategy
 We utilize a simplified **Trunk-Based / Feature-Branch** workflow to keep the primary branch deployable at all times.
 
 | Branch Type | Naming Convention | Purpose | Merge Target |
@@ -52,7 +70,7 @@ All commits must follow the **Conventional Commits** specification for automated
 
 ---
 
-## 4. Stored Scripts Management
+## 5. Stored Scripts Management
 Standalone utility, automation, and operational scripts (e.g., Bash, PowerShell, Python) are treated with the same rigor as full software applications—never edited directly on production servers.
 
 1. **Centralized Storage:** All operational scripts must reside in a dedicated, version-controlled repository (e.g., `ops-scripts` or `automation-tools`), categorized by function or platform.
@@ -66,7 +84,7 @@ Standalone utility, automation, and operational scripts (e.g., Bash, PowerShell,
 
 ---
 
-## 5. Failback & Recovery Procedures
+## 6. Failback & Recovery Procedures
 When a merged commit or updated script introduces a regression, follow the appropriate failback tier immediately. **Do not attempt to "fix forward" under pressure unless the root cause is trivial and verified.**
 
 ### Tier 1: Reverting a Bad Commit (Safe & Preferred)
@@ -75,47 +93,3 @@ Use `git revert` when bad code has already been pushed to a shared branch (`main
 1. Identify the offending commit hash via VS Code's **Git Graph / Timeline** view or terminal:
    ```bash
    git log -n 5 --oneline
-   ```
-2. Execute the revert and push to trigger redeployment:
-   ```bash
-   git checkout main
-   git pull origin main
-   git revert <commit-hash> --no-edit
-   git push origin main
-   ```
-
-### Tier 2: Rolling Back to a Previous Release Tag (Scripts & Releases)
-If multiple commits or a recent release break production behavior, roll back the deployment target to the last known good tag.
-
-1. List recent stable tags:
-   ```bash
-   git tag --sort=-creatordate | head -n 5
-   ```
-2. Check out the last known good tag into a hotfix/rollback branch or point the deployment runner directly to that tag:
-   ```bash
-   git checkout -b hotfix/rollback-to-v1.1.0 v1.1.0
-   git push -u origin hotfix/rollback-to-v1.1.0
-   ```
-3. Merge the rollback branch into `main` via an expedited Pull Request.
-
-### Tier 3: Local Workspace Recovery (Unpushed Mistakes)
-If a developer makes destructive local changes in VS Code prior to pushing:
-
-* **Discard unstaged file changes:** Right-click the file in VS Code Source Control and select **Discard Changes** (or run `git checkout -- <file>`).
-* **Undo the last local commit (keep changes staged):**
-  ```bash
-  git reset --soft HEAD~1
-  ```
-* **Recover accidentally deleted commits/branches:** Locate the lost commit hash using `git reflog` and restore it:
-  ```bash
-  git reflog
-  git checkout -b recovery-branch <reflog-hash>
-  ```
-
----
-
-## 6. Post-Incident Review
-Following any Tier 1 or Tier 2 production failback:
-1. Document the incident, the reverted commit/tag, and the root cause in the repository's issue tracker within 24 hours.
-2. Add an automated test, linter rule, or pre-commit check to prevent the same class of error from passing review in the future.
-````
