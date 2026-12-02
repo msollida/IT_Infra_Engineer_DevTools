@@ -32,26 +32,29 @@ Because `PowerShell_Repo_Initialize.ps1` initializes the new repository locally 
 
 ---
 
-## 3. VS Code Standardization
+## 3. VS Code Standardization & Best Practices
 To prevent environment drift ("it works on my machine") and formatting noise in Git diffs, all repositories must include standardized workspace configurations.
 
 ### Required Workspace Files
 Every repository root must contain a `.vscode/` directory with the following committed files:
-* **`.vscode/extensions.json`**: Recommends essential extensions (e.g., `eamodio.gitlens`, linters, language formatters) so VS Code prompts developers to install them upon opening the folder.
+* **`.vscode/extensions.json`**: Recommends essential extensions (e.g., `eamodio.gitlens`, `ms-vscode.powershell`, `redhat.vscode-yaml`, `hashicorp.terraform`) so VS Code prompts developers to install them upon opening the folder.
 * **`.vscode/settings.json`**: Enforces project-level editor behavior:
   * `"editor.formatOnSave": true`
   * `"files.trimTrailingWhitespace": true`
   * `"files.insertFinalNewline": true`
+  * `"files.eol": "\n"` (Prevents CRLF/LF cross-platform line-ending conflicts)
   * `"git.autofetch": true`
   * `"git.confirmSync": false`
 
-### Integrated Git Practices in VS Code
+### Integrated Git & Editor Practices in VS Code
 * **Stage Changes Selectively:** Use VS Code's Source Control view (`Ctrl+Shift+G` / `Cmd+Shift+G`) to review diffs line-by-line before staging (`+`). Never blindly stage all files (`git add .`) without reviewing for unintended debug code or local configuration changes.
+* **Leverage Built-In Linters & Static Analysis:** Resolve warnings in the **Problems** panel (`Ctrl+Shift+M`) before committing—such as PSScriptAnalyzer rules for PowerShell, `shellcheck` for Bash, or `tflint` for Terraform.
+* **Use Multi-Root Workspaces (`.code-workspace`):** Group related repositories (e.g., core tooling + active project repo) into a single workspace to run cross-repo searches and maintain unified terminal sessions.
 * **Credential & Secret Hygiene:** Never commit `.env` files, API keys, tokens, or passwords. Maintain an up-to-date `.gitignore` file in every repository root.
 
 ---
 
-## 4. Code Repositories & Branching Strategy
+## 4. Code Repositories, GitHub & Branching Strategy
 We utilize a simplified **Trunk-Based / Feature-Branch** workflow to keep the primary branch deployable at all times.
 
 | Branch Type | Naming Convention | Purpose | Merge Target |
@@ -68,19 +71,36 @@ All commits must follow the **Conventional Commits** specification for automated
 * `docs: update README with environment setup steps`
 * `chore: update dependencies and VS Code settings`
 
+### GitHub & Repository Hygiene Best Practices
+* **Pull Request (PR) Discipline:**
+  * Keep PRs small, focused, and atomic (one logical change per PR) so reviewers can thoroughly inspect changes.
+  * Complete a self-review of your diff in GitHub before requesting peer review, and include testing evidence (e.g., `-WhatIf` output or sandbox execution logs) in the PR description.
+  * Require at least one peer approval and passing CI/linting checks before merging into `main`.
+* **Branch Lifecycle Management:**
+  * Sync your feature branch frequently with `main` (`git fetch origin && git rebase origin/main`) to avoid massive merge conflicts.
+  * Delete remote and local feature branches immediately after merging a PR to prevent stale branch clutter.
+* **Repository Structure & Security:**
+  * Avoid committing large binary artifacts (`.exe`, `.zip`, `.iso`, `.vhdx`); store binaries in an artifact registry or package feed instead.
+  * Enable GitHub **Secret Scanning** and **Push Protection** to block accidental credential pushes before they enter the commit history.
+  * Use a `CODEOWNERS` file in critical infrastructure repositories to automatically assign domain experts to PR reviews.
+
 ---
 
-## 5. Stored Scripts Management
-Standalone utility, automation, and operational scripts (e.g., Bash, PowerShell, Python) are treated with the same rigor as full software applications—never edited directly on production servers.
+## 5. Scripting & IaC Best Practices
+Standalone utility, automation, and operational scripts (e.g., PowerShell, Bash, Python) and Infrastructure-as-Code (IaC) templates are treated with the same rigor as full software applications—never edited directly on production servers.
 
-1. **Centralized Storage:** All operational scripts must reside in a dedicated, version-controlled repository (e.g., `ops-scripts` or `automation-tools`), categorized by function or platform.
+1. **Centralized Storage & Modularity:** Store all operational scripts in a dedicated, version-controlled repository categorized by function or platform. Break complex logic into reusable functions or modules rather than monolithic scripts.
 2. **Header Documentation:** Every script must begin with a standardized comment block detailing:
    * **Purpose:** What the script does.
    * **Author & Date:** Initial creator and last modified date.
-   * **Dependencies:** Required runtime versions, modules, or permissions.
+   * **Dependencies:** Required runtime versions, modules, or RBAC permissions.
    * **Usage Example:** Exact command-line execution syntax.
-3. **Idempotency & Dry-Run Support:** Scripts that modify state (databases, file systems, cloud infrastructure) must be idempotent (safe to run multiple times) and should include a `--dry-run` or `-WhatIf` flag where feasible.
-4. **Release Tagging:** Production-ready versions of critical scripts must be tagged using Semantic Versioning (e.g., `v1.2.0`) so deployment pipelines pull verified snapshots rather than mutable branch heads.
+3. **Idempotency & Dry-Run Support:** Scripts that modify state (databases, file systems, cloud infrastructure) must be idempotent (safe to run multiple times without unintended side effects) and should support `--dry-run` or PowerShell's `[CmdletBinding(SupportsShouldProcess)]` (`-WhatIf` / `-Confirm`).
+4. **Defensive Error Handling & Logging:**
+   * Fail fast on unexpected errors (e.g., `$ErrorActionPreference = 'Stop'` in PowerShell, `set -euo pipefail` in Bash).
+   * Write structured, timestamped logs to standard output or a dedicated log path, avoiding raw `Write-Host` where pipeline output may be consumed programmatically.
+5. **Parameterization Over Hardcoding:** Never hardcode environment-specific values (hostnames, subscription IDs, file paths, or credentials). Expose inputs via typed parameters, environment variables, or secure secret vaults (e.g., Azure Key Vault, AWS Secrets Manager).
+6. **Release Tagging:** Production-ready versions of critical scripts must be tagged using Semantic Versioning (e.g., `v1.2.0`) so deployment pipelines pull verified snapshots rather than mutable branch heads.
 
 ---
 
@@ -93,3 +113,13 @@ Use `git revert` when bad code has already been pushed to a shared branch (`main
 1. Identify the offending commit hash via VS Code's **Git Graph / Timeline** view or terminal:
    ```bash
    git log -n 5 --oneline
+   ```
+2. Create a revert branch from `main` and revert the offending commit:
+   ```bash
+   git checkout -b fix/revert-<short-hash> origin/main
+   git revert <commit-hash>
+   ```
+3. Push the revert branch and open an expedited Pull Request to `main`.
+
+### Tier 2: Rolling Back via Release Tags
+If a production pipeline or scheduled task relies on a tagged release, repoint the deployment target to the previous known-good Semantic Version tag (e.g., rolling back from `v1.3.0` to `v1.2.1`) while investigating the regression offline.
