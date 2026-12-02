@@ -14,7 +14,10 @@ if ($newRepoName -in @(".", "..") -or $newRepoName.IndexOfAny([System.IO.Path]::
 }
 
 $repoPath = [System.IO.Path]::GetFullPath($repoPath)
-$repoCheckPath = [System.IO.Path]::GetFullPath($repoCheckPath)
+if (-not (Test-Path -LiteralPath $repoPath -PathType Container)) {
+    throw "The parent directory does not exist: $repoPath"
+}
+
 $newRepoPath = Join-Path $repoPath $newRepoName
 if (Test-Path -LiteralPath $newRepoPath) {
     throw "The new repository folder already exists: $newRepoPath"
@@ -69,54 +72,85 @@ else {
     if ($LASTEXITCODE -ne 0) { throw "Git clone failed." }
 }
 
+$allWorkspaceFiles = @(Get-ChildItem -LiteralPath $repoPath -Filter "*.code-workspace" -File | Sort-Object Name)
+$workspaceFilePath = $null
+$includeClonedRepo = $false
 
+if ($allWorkspaceFiles.Count -gt 0) {
+    $exactWorkspaceMatches = @()
+    $containingWorkspaceMatches = @()
 
-
-
-$exactWorkspaceMatches = @()
-$containingWorkspaceMatches = @()
-foreach ($workspaceFile in Get-ChildItem -LiteralPath $repoPath -Filter "*.code-workspace" -File) {
-    $candidateWorkspace = Get-Content -LiteralPath $workspaceFile.FullName -Raw | ConvertFrom-Json -ErrorAction Stop
-    foreach ($workspaceFolder in @($candidateWorkspace.folders)) {
-        if (-not $workspaceFolder.path) { continue }
-        if ([System.IO.Path]::IsPathRooted($workspaceFolder.path)) {
-            $resolvedWorkspaceFolder = [System.IO.Path]::GetFullPath($workspaceFolder.path)
-        }
-        else {
-            $resolvedWorkspaceFolder = [System.IO.Path]::GetFullPath((Join-Path $workspaceFile.DirectoryName $workspaceFolder.path))
-        }
-
-        if ($resolvedWorkspaceFolder -ieq $repoCheckPath) {
-            if ($workspaceFile.FullName -notin $exactWorkspaceMatches) {
-                $exactWorkspaceMatches += $workspaceFile.FullName
+    foreach ($workspaceFile in $allWorkspaceFiles) {
+        $candidateWorkspace = Get-Content -LiteralPath $workspaceFile.FullName -Raw | ConvertFrom-Json -ErrorAction Stop
+        foreach ($workspaceFolder in @($candidateWorkspace.folders)) {
+            if (-not $workspaceFolder.path) { continue }
+            if ([System.IO.Path]::IsPathRooted($workspaceFolder.path)) {
+                $resolvedWorkspaceFolder = [System.IO.Path]::GetFullPath($workspaceFolder.path)
             }
-        }
-        elseif ($repoCheckPath.StartsWith($resolvedWorkspaceFolder.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-            if ($workspaceFile.FullName -notin $containingWorkspaceMatches) {
-                $containingWorkspaceMatches += $workspaceFile.FullName
+            else {
+                $resolvedWorkspaceFolder = [System.IO.Path]::GetFullPath((Join-Path $workspaceFile.DirectoryName $workspaceFolder.path))
+            }
+
+            if ($resolvedWorkspaceFolder -ieq $repoCheckPath) {
+                if ($workspaceFile.FullName -notin $exactWorkspaceMatches) {
+                    $exactWorkspaceMatches += $workspaceFile.FullName
+                }
+            }
+            elseif ($repoCheckPath.StartsWith($resolvedWorkspaceFolder.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                if ($workspaceFile.FullName -notin $containingWorkspaceMatches) {
+                    $containingWorkspaceMatches += $workspaceFile.FullName
+                }
             }
         }
     }
-}
 
-if ($exactWorkspaceMatches.Count -eq 1) {
-    $workspaceFilePath = $exactWorkspaceMatches[0]
-}
-elseif ($exactWorkspaceMatches.Count -gt 1) {
-    throw "More than one VS Code workspace includes the cloned repository. Keep only one matching workspace in $repoPath."
-}
-elseif ($containingWorkspaceMatches.Count -eq 1) {
-    $workspaceFilePath = $containingWorkspaceMatches[0]
+    if ($exactWorkspaceMatches.Count -eq 1) {
+        $workspaceFilePath = $exactWorkspaceMatches[0]
+    }
+    elseif ($exactWorkspaceMatches.Count -gt 1) {
+        throw "More than one VS Code workspace includes the cloned repository. Keep only one matching workspace in $repoPath."
+    }
+    elseif ($containingWorkspaceMatches.Count -eq 1) {
+        $workspaceFilePath = $containingWorkspaceMatches[0]
+    }
+    elseif ($containingWorkspaceMatches.Count -gt 1) {
+        throw "More than one VS Code workspace includes a parent folder of the cloned repository in $repoPath."
+    }
+    elseif ($allWorkspaceFiles.Count -eq 1) {
+        $workspaceFilePath = $allWorkspaceFiles[0].FullName
+        $includeClonedRepo = $true
+        Write-Host "Using the only workspace found in ${repoPath}: $($allWorkspaceFiles[0].Name)"
+    }
+    else {
+        Write-Host "`nNone of the VS Code workspaces in $repoPath currently include $repoName."
+        Write-Host "Available workspace files:"
+        for ($i = 0; $i -lt $allWorkspaceFiles.Count; $i++) {
+            Write-Host "  [$($i + 1)] $($allWorkspaceFiles[$i].Name)"
+        }
+
+        $selectedIndex = $null
+        while ($null -eq $selectedIndex) {
+            $selection = Read-Host "Select a workspace to use as a base (1-$($allWorkspaceFiles.Count))"
+            $parsed = 0
+            if ([int]::TryParse($selection, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $allWorkspaceFiles.Count) {
+                $selectedIndex = $parsed - 1
+            }
+            else {
+                Write-Host "Invalid selection. Enter a number between 1 and $($allWorkspaceFiles.Count)."
+            }
+        }
+
+        $workspaceFilePath = $allWorkspaceFiles[$selectedIndex].FullName
+        $includeClonedRepo = $true
+    }
+
+    $workspaceOutputPath = Join-Path $repoPath "$newRepoName.code-workspace"
 }
 else {
-    throw "Could not identify one existing VS Code workspace for $repoCheckPath in $repoPath."
+    Write-Host "No existing .code-workspace files found in $repoPath. Creating a new workspace for $($env:USERNAME)."
+    $workspaceOutputPath = Join-Path $repoPath "$($env:USERNAME).code-workspace"
 }
 
-$desktopPath = [System.Environment]::GetFolderPath("Desktop")
-if (-not $desktopPath -or -not (Test-Path -LiteralPath $desktopPath)) {
-    throw "Could not locate the current user's Desktop folder."
-}
-$workspaceOutputPath = Join-Path $desktopPath "$newRepoName.code-workspace"
 if (Test-Path -LiteralPath $workspaceOutputPath) {
     throw "A workspace file already exists at $workspaceOutputPath"
 }
@@ -124,20 +158,34 @@ if (Test-Path -LiteralPath $workspaceOutputPath) {
 git init $newRepoPath
 if ($LASTEXITCODE -ne 0) { throw "Failed to initialize the new repository." }
 
-$workspace = Get-Content -LiteralPath $workspaceFilePath -Raw | ConvertFrom-Json -ErrorAction Stop
 $workspaceFolders = @()
-foreach ($workspaceFolder in @($workspace.folders)) {
-    $folderCopy = [ordered]@{}
-    foreach ($property in $workspaceFolder.PSObject.Properties) {
-        $folderCopy[$property.Name] = $property.Value
+
+if ($workspaceFilePath) {
+    $workspace = Get-Content -LiteralPath $workspaceFilePath -Raw | ConvertFrom-Json -ErrorAction Stop
+    foreach ($workspaceFolder in @($workspace.folders)) {
+        $folderCopy = [ordered]@{}
+        foreach ($property in $workspaceFolder.PSObject.Properties) {
+            $folderCopy[$property.Name] = $property.Value
+        }
+        if ([System.IO.Path]::IsPathRooted($workspaceFolder.path)) {
+            $folderCopy["path"] = [System.IO.Path]::GetFullPath($workspaceFolder.path)
+        }
+        else {
+            $folderCopy["path"] = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $workspaceFilePath) $workspaceFolder.path))
+        }
+        $workspaceFolders += [PSCustomObject]$folderCopy
     }
-    if ([System.IO.Path]::IsPathRooted($workspaceFolder.path)) {
-        $folderCopy["path"] = [System.IO.Path]::GetFullPath($workspaceFolder.path)
+
+    if ($includeClonedRepo) {
+        $workspaceFolders += [PSCustomObject]@{ path = $repoCheckPath }
     }
-    else {
-        $folderCopy["path"] = [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $workspaceFilePath) $workspaceFolder.path))
+}
+else {
+    $workspace = [PSCustomObject]@{
+        folders  = @()
+        settings = [PSCustomObject]@{}
     }
-    $workspaceFolders += [PSCustomObject]$folderCopy
+    $workspaceFolders += [PSCustomObject]@{ path = $repoCheckPath }
 }
 
 $workspaceFolders += [PSCustomObject]@{ path = $newRepoPath }
