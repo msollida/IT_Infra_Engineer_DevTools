@@ -155,7 +155,7 @@ if (Test-Path -LiteralPath $workspaceOutputPath) {
     throw "A workspace file already exists at $workspaceOutputPath"
 }
 
-git init $newRepoPath
+git init -b main $newRepoPath
 if ($LASTEXITCODE -ne 0) { throw "Failed to initialize the new repository." }
 
 $workspaceFolders = @()
